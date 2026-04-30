@@ -7,9 +7,9 @@ A technical writeup investigating why T-Mobile's combined conditional call forwa
 Covers:
 
 - What `**004*` actually is at the GSM/3GPP protocol level
-- Why some T-Mobile accounts work and others don't (MMTel/HSS supplementary-service entitlement gaps)
-- How to diagnose which forwarding leg is failing on a specific line
-- Two paths to actually get it fixed — Engineering-tier escalation and SIM-swap workaround
+- The two distinct failure modes — **Pattern A** (MMTel/HSS supplementary-service entitlement gap) and **Pattern B** (network-side rejection of the combined transaction even when all three legs are entitled)
+- How to diagnose which pattern a given line has
+- Per-pattern fix paths — Engineering-tier escalation and SIM-swap for Pattern A; per-leg triple workaround for Pattern B
 - Implications for any app that relies on conditional call forwarding for onboarding
 
-Sources include public ETSI/3GPP specifications, T-Mobile community forum reports, and personal account testing.
+Sources include public ETSI/3GPP specifications, T-Mobile community forum reports, and personal account testing (including a fresh AT&T-to-T-Mobile port-in observed in April 2026).

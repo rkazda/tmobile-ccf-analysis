@@ -73,6 +73,13 @@
     color: var(--text);
   }
 
+  h4 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 20px 0 6px;
+    color: var(--text);
+  }
+
   p { margin: 0 0 14px; }
 
   .subtitle {
@@ -177,6 +184,12 @@
 
   .tldr p:last-child { margin-bottom: 0; }
 
+  .tldr ul { margin: 0; padding-left: 22px; }
+
+  .tldr ul li { margin-bottom: 8px; }
+
+  .tldr ul li:last-child { margin-bottom: 0; }
+
   .small { color: var(--muted); font-size: 14px; }
 
   hr {
@@ -231,13 +244,16 @@
 <header>
   <h1>T-Mobile <code>**004*</code> Conditional Call Forwarding — Silent-Failure Analysis</h1>
   <p class="subtitle">Why the dialer shows "Forwarding successful" but calls never actually forward, and what to do about it.</p>
-  <p class="meta">Compiled April 2026 · Based on public GSM/3GPP specifications, T-Mobile community reports, and personal account testing.</p>
+  <p class="meta">Compiled April 2026 · Updated April 2026 with a second failure pattern observed on a fresh AT&amp;T-to-T-Mobile port-in. Based on public GSM/3GPP specifications, T-Mobile community reports, and personal account testing.</p>
 </header>
 
 <aside class="tldr">
   <h2>TL;DR</h2>
-  <p>The grey "Forwarding successful" overlay on iPhone is a <strong>local UI</strong>, not a network acknowledgement. <code>**004*</code> is a combined GSM code that registers three independent supplementary services at once (no-answer, busy, not-reachable). On many T-Mobile lines — especially Sprint-migrated, grandfathered, or older ported-in lines — the <strong>CFB</strong> (Busy) and <strong>CFNRc</strong> (Not Reachable) supplementary services are not entitled in the subscriber's MMTel/HSS profile, even though <strong>CFNRy</strong> (No Reply) is. The combined code reports cosmetic success but only the entitled legs actually register, so calls keep going to carrier voicemail.</p>
-  <p>The fix is either an Engineering-tier provisioning escalation at T-Mobile, or a SIM swap that forces a re-push of the current default MMTel template.</p>
+  <p>The grey "Forwarding successful" overlay on iPhone is a <strong>local UI</strong>, not a network acknowledgement. There are <strong>two distinct ways</strong> <code>**004*</code> silently fails on T-Mobile, and the diagnostic procedure below tells them apart:</p>
+  <ul>
+    <li><strong>Pattern A — entitlement gap.</strong> CFB and/or CFNRc are not provisioned on the subscriber's MMTel/HSS profile, so two of the three legs in <code>**004*</code> quietly no-op. <code>**61*</code> works individually but <code>**67*</code> and/or <code>**62*</code> don't. Most common on Sprint-migrated, grandfathered, or older ported-in lines. Fix: SIM swap or Engineering-tier provisioning escalation.</li>
+    <li><strong>Pattern B — combined-form rejection.</strong> All three supplementary services are correctly entitled, and each per-leg code (<code>**61*</code>, <code>**67*</code>, <code>**62*</code>) registers correctly when dialed individually — but the combined <code>**004*</code> registration is rejected atomically by the network. Observed on at least one freshly ported-in line where the same iPhone had been running <code>**004*</code> cleanly on the prior carrier (AT&amp;T). Fix: just chain the three per-leg codes. SIM swap won't help and Engineering escalation rarely does either.</li>
+  </ul>
 </aside>
 
 <h2>What <code>**004*</code> actually is</h2>
@@ -267,9 +283,9 @@
 
 <p>If you dial <code>*#004#</code> after a <code>**004*[number]#</code> attempt on an affected line, you'll typically see only <strong>CFNRy</strong> showing your number, with <strong>CFB</strong> and <strong>CFNRc</strong> either absent or still pointing at T-Mobile's internal voicemail (<code>+1 805 637 7243</code>).</p>
 
-<h2>Why some T-Mobile accounts are affected and others aren't</h2>
+<h2>Pattern A: entitlement gap</h2>
 
-<p>T-Mobile USA has been fully IMS-native since the post-2020 modernization push. Call control runs through their MMTel Application Server, which evaluates supplementary services using flags on each subscriber's HSS profile. Each of the four call-forwarding services (CFU, CFNRy, CFB, CFNRc) is a <strong>separately entitled feature</strong>. They are <em>not</em> always all provisioned per line. The pattern where <code>**61*</code> works alone but <code>**004*</code> silently no-ops on the other two legs almost always means CFB and/or CFNRc are not entitled on the subscriber profile.</p>
+<p>T-Mobile USA has been fully IMS-native since the post-2020 modernization push. Call control runs through their MMTel Application Server, which evaluates supplementary services using flags on each subscriber's HSS profile. Each of the four call-forwarding services (CFU, CFNRy, CFB, CFNRc) is a <strong>separately entitled feature</strong>. They are <em>not</em> always all provisioned per line. When <code>**61*</code> works individually but <code>**67*</code> and/or <code>**62*</code> silently fail to register, that almost always means the corresponding CFB and/or CFNRc service is not entitled on the subscriber profile.</p>
 
 <p><strong>Why CFNRy works for everyone:</strong> T-Mobile's carrier voicemail is itself implemented as an internal CFNRy rule pointing to <code>+1 805 637 7243</code> (their TVM platform — that's the number you'll see if you query <code>*#61#</code> on a fresh line with no user-set forwarding). Voicemail couldn't function without it, so CFNRy has to be entitled on every line. CFB and CFNRc, by contrast, are only needed when a customer wants to override default behavior, and historically didn't ship with every subscriber template.</p>
 
@@ -283,31 +299,72 @@
   <li><strong>Anything that's been through a major plan migration without a SIM swap</strong>, since the re-push of the MMTel template is most reliably triggered by an activation event.</li>
 </ol>
 
-<p>Customers who can <code>**004*</code> cleanly almost certainly have postpaid Magenta/Go5G lines activated post-2022 with no Sprint heritage and no plan-migration history.</p>
+<h2>Pattern B: combined-form rejection (all three legs entitled)</h2>
 
-<h3>Secondary cause: carrier-voicemail collision</h3>
+<p>The second failure mode shows up on lines where all three supplementary services <em>are</em> correctly entitled. Per-condition registration via <code>**61*</code>, <code>**67*</code>, and <code>**62*</code> each succeed individually — <code>*#61#</code>, <code>*#67#</code>, and <code>*#62#</code> all confirm the destinations after each per-leg dial. But when the combined <code>**004*[number]#</code> form is dialed, the network rejects the transaction atomically. <code>*#004#</code> immediately afterward reports either no active forwarding or only the carrier-default voicemail rule.</p>
 
-<p>Even on a line where all three supplementary services are entitled, the AS can refuse to <em>replace</em> the carrier-voicemail CFNRy rule when it comes in as part of a <code>**004*</code> combined transaction (because that would orphan voicemail), but allow the explicit per-condition <code>**61*</code> request through. On lines where this is the dominant behavior, <code>**61*</code> works and <code>**004*</code> silently loses the CFNRy leg as well as the other two.</p>
+<p>This is direct evidence — observed on a line freshly ported from AT&amp;T to T-Mobile in April 2026 — that Pattern B is its own population, distinct from Pattern A. The same iPhone had been running <code>**004*</code> cleanly on AT&amp;T immediately before the port. Within hours of activation on T-Mobile, <code>**004*</code> began silently failing while the per-leg codes continued to work. That isolates the change to the network side.</p>
 
-<h2>How to confirm which legs are missing</h2>
+<p>The most likely root causes for Pattern B, in rough order of likelihood:</p>
 
-<p>Run this diagnostic sequence on the affected line, recording the response after each dial:</p>
+<ol>
+  <li><strong>AS-side combined-transaction guard.</strong> T-Mobile's MMTel Application Server appears to have a transaction-level policy that rejects (or partially rejects) a combined CF registration whose CFNRy leg would overwrite the carrier-default voicemail rule. Per-leg <code>**61*</code> requests are evaluated discretely and pass; the combined <code>**004*</code> arrives as a single SS Register transaction with three service codes and is refused atomically. This is consistent with the AT&amp;T-vs-T-Mobile observation, since AT&amp;T's IMS core does not appear to enforce the same guard.</li>
+  <li><strong>Carrier-voicemail collision.</strong> A weaker variant of the above: the AS specifically refuses to replace the carrier-voicemail CFNRy rule when it comes in as part of a <code>**004*</code> combined transaction (because that would orphan voicemail), and rolls back the entire combined registration on conflict. The explicit per-condition <code>**61*</code> path is exempted because it represents an unambiguous user override.</li>
+  <li><strong>Modem-side message aggregation.</strong> Per 3GPP TS 24.082 the handset is supposed to expand <code>**004*</code> into three separate SS Register messages. Some baseband implementations instead pack all three legs into a single MAP <code>REGISTERPROCEDURE</code> with multiple service codes. T-Mobile's AS may accept the per-leg form but reject the batched form. <em>The AT&amp;T-port evidence makes this unlikely as the dominant cause</em> — the same modem produced the same MMI string for AT&amp;T's AS and was accepted — but it's still possible if T-Mobile's AS is stricter about the combined message format.</li>
+</ol>
+
+<p>For diagnostic purposes you don't need to pick between these — they all produce identical user-visible symptoms and all have the same fix (just dial the three per-leg codes). What matters is recognizing that this pattern doesn't need an entitlement re-push, so the typical Pattern A remediations don't apply.</p>
+
+<p>Customers who can <code>**004*</code> cleanly almost certainly have postpaid Magenta/Go5G lines activated post-2022 with no Sprint heritage, no plan-migration history, <em>and</em> are not behind whatever AS-side policy gates Pattern B. The intersection of "no Pattern A" and "no Pattern B" is narrower than one might expect, which is why a sizable fraction of T-Mobile users see one or the other failure mode even on otherwise current postpaid plans.</p>
+
+<h2>How to diagnose which pattern you have</h2>
+
+<p>Run this sequence on the affected line, recording the response after each dial:</p>
 
 <ol>
   <li>Dial <code>##004#</code> to clear any existing user-set forwarding.</li>
-  <li>Dial <code>**61*[fwdnum]#</code>. Then dial <code>*#61#</code> — should report your forwarding number.</li>
-  <li>Dial <code>**67*[fwdnum]#</code>. Then dial <code>*#67#</code> — if it reports inactive, CFB is the gap.</li>
-  <li>Dial <code>**62*[fwdnum]#</code>. Then dial <code>*#62#</code> — if it reports inactive, CFNRc is the gap.</li>
-  <li>Dial <code>**004*[fwdnum]#</code>. Then dial <code>*#004#</code> — compare against the per-condition results above.</li>
+  <li>Dial <code>**61*[fwdnum]#</code>. Then dial <code>*#61#</code> — note whether it reports your forwarding number.</li>
+  <li>Dial <code>**67*[fwdnum]#</code>. Then dial <code>*#67#</code> — note whether it reports your forwarding number.</li>
+  <li>Dial <code>**62*[fwdnum]#</code>. Then dial <code>*#62#</code> — note whether it reports your forwarding number.</li>
+  <li>Dial <code>##004#</code> again to clear, then dial <code>**004*[fwdnum]#</code>. Then dial <code>*#004#</code> — note which (if any) legs come back active.</li>
 </ol>
 
-<p>This produces a complete map of which supplementary services are entitled vs. missing, which is exactly the evidence needed for a successful escalation ticket.</p>
+<p>Then compare the results against this table:</p>
+
+<table>
+  <thead>
+    <tr><th>Per-leg outcome</th><th>Combined outcome</th><th>Diagnosis</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>*#61#</code> works; <code>*#67#</code> and/or <code>*#62#</code> show inactive after per-leg dials</td>
+      <td>(usually also incomplete)</td>
+      <td><strong>Pattern A</strong> — entitlement gap. CFB and/or CFNRc not provisioned. Use the SIM-swap or Engineering escalation paths below.</td>
+    </tr>
+    <tr>
+      <td>All three of <code>*#61#</code>, <code>*#67#</code>, <code>*#62#</code> confirm registration after per-leg dials</td>
+      <td><code>*#004#</code> after combined dial reports nothing or only carrier voicemail</td>
+      <td><strong>Pattern B</strong> — combined-form rejection. All entitlements present; AS rejects the combined transaction. Use the per-leg triple as your permanent setup.</td>
+    </tr>
+    <tr>
+      <td>All three per-leg confirm</td>
+      <td><code>*#004#</code> after combined dial confirms all three</td>
+      <td>Line is fine. If your forwarded calls still aren't routing, the bug is elsewhere — modem cache, recent Wi-Fi Calling state change, IMS deregistration, or a destination-side issue.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The per-leg test is the central diagnostic: it tells you whether you have an entitlement problem (Pattern A) or a combined-transaction problem (Pattern B). The combined test confirms the diagnosis but isn't strictly required to act — if all three per-leg codes work, the per-leg setup is the answer regardless of why the combined form fails.</p>
 
 <h2>How to actually get this fixed</h2>
 
-<p>Front-line T-Mobile Care <strong>cannot</strong> fix this. There is no button in their tools labeled "re-provision MMTel SS template". Two paths work:</p>
+<p>Front-line T-Mobile Care <strong>cannot</strong> fix either pattern. There is no button in their tools labeled "re-provision MMTel SS template" or "relax combined-CF transaction guard". The right path depends on which pattern you have.</p>
 
-<h3>Path 1 — Engineering-tier escalation</h3>
+<h3>Pattern A — entitlement gap</h3>
+
+<p>Two paths work:</p>
+
+<h4>Path A1 — Engineering-tier escalation</h4>
 
 <p>Open a ticket and explicitly ask for it to be routed to <strong>T-EX</strong> (Technical Experts) or <strong>Engineering Services</strong>. Use this phrasing — mentioning MMTel, HSS, and supplementary services flags you as someone technical and shortcuts the "have you tried turning off Wi-Fi Calling" loop:</p>
 
@@ -315,19 +372,27 @@
   <p>Please open a technical ticket to provisioning. My MMTel supplementary-service profile is missing CFB and CFNRc entitlements. Combined <code>**004*</code> MMI registration shows local handset success but only the CFNRy leg is registered on the network — <code>*#67#</code> and <code>*#62#</code> return inactive after registration. Per-condition <code>**61*</code> works correctly, which confirms the CFNRy entitlement is present and only CFB / CFNRc need to be re-pushed from the current default MMTel template. Please run an HSS audit and a profile re-push.</p>
 </blockquote>
 
-<h3>Path 2 — SIM swap (often faster)</h3>
+<h4>Path A2 — SIM swap (often faster)</h4>
 
 <p>Walk into a T-Mobile store and ask to be issued a fresh SIM (physical or eSIM, doesn't matter) on the same line. The activation event almost always triggers a re-push of the current default MMTel profile from the HSS, which has all four CF services entitled. After the swap, factory reset the device, re-activate, and try <code>**004*</code> again. About 70% effective in user reports, and free.</p>
 
-<h3>Workaround if neither resolves it</h3>
+<h3>Pattern B — combined-form rejection</h3>
 
-<p>If the entitlement gap genuinely cannot be fixed on your line, chain the per-condition codes:</p>
+<p>The good news: there is nothing wrong with your line's provisioning. All three supplementary services are entitled and all three register correctly when dialed individually. The fix is just to use the per-leg triple as your permanent setup:</p>
 
 <pre><code>**61*[fwdnum]#        ← No answer
 **67*[fwdnum]#        ← Busy
 **62*[fwdnum]#        ← Off / out of service</code></pre>
 
-<p>Verify each with the corresponding <code>*#</code> query. If <code>*#62#</code> still reports inactive after the registration attempt, the CFNRc entitlement really is missing and only the SIM-swap or escalation paths will restore it.</p>
+<p>Verify each with the corresponding <code>*#</code> query (<code>*#61#</code>, <code>*#67#</code>, <code>*#62#</code>) — each should report your forwarding destination. The end-state is identical to a successful <code>**004*</code> registration; the only difference is three dials instead of one. There is no functional downside.</p>
+
+<p><strong>Why SIM swap probably won't help Pattern B.</strong> The SIM-swap remedy works for Pattern A because the activation event re-pushes a current-default MMTel profile to the HSS, restoring the missing CFB/CFNRc entitlements. In Pattern B nothing is missing — the profile is already correct. Re-pushing the same profile fixes nothing. Multiple attempts at this on freshly-activated SIMs in 2026 have not changed Pattern B behavior.</p>
+
+<p><strong>Why Engineering escalation is harder for Pattern B.</strong> The defect, if it is one, sits at the AS-policy or AS-implementation layer rather than the per-subscriber HSS profile. Front-line T-EX has visibility into HSS profile contents and can request re-pushes; they typically have no tooling to alter or test transaction-handling policy on the MMTel AS itself. If you do escalate, the evidence you have (same iPhone, same modem, working <code>**004*</code> on the prior carrier, broken <code>**004*</code> on T-Mobile, all three per-leg codes registering correctly) is the strongest possible diagnostic packet — but expect it to land with someone who isn't sure what to do with it. Suggested phrasing if you try anyway:</p>
+
+<blockquote>
+  <p>CFNRy, CFB, and CFNRc are all correctly entitled on my line — <code>**61*</code>, <code>**67*</code>, and <code>**62*</code> per-condition registrations all succeed and <code>*#61#</code> / <code>*#67#</code> / <code>*#62#</code> correctly report the registered destinations. However, the combined <code>**004*[number]#</code> registration is silently dropped: <code>*#004#</code> after the combined dial reports no active forwarding. The same iPhone was running <code>**004*</code> cleanly on AT&amp;T immediately before this line was ported to T-Mobile, which isolates the change to the network side. This appears to be a combined-MMI transaction handling issue on the MMTel Application Server, not an entitlement gap. Please escalate to whoever owns AS-side supplementary-service transaction policy.</p>
+</blockquote>
 
 <h2>Implications for apps that rely on Conditional Call Forwarding</h2>
 
@@ -335,9 +400,10 @@
 
 <ul>
   <li><strong>The dialer's "Forwarding Successful" overlay must not be trusted as a setup signal.</strong> A test call placed to the line and routed through the platform is the only reliable confirmation that all three legs registered.</li>
-  <li><strong>When a test call fails on T-Mobile</strong>, retrying the same <code>**004*</code> will fail the same way. The most user-friendly recovery is to fall back to the per-condition triple (<code>**61*</code> + <code>**67*</code> + <code>**62*</code>) and re-test. Many users with the CFB/CFNRc entitlement gap can still get partial coverage this way.</li>
-  <li><strong>A diagnostic mode</strong> that runs <code>*#61#</code> / <code>*#67#</code> / <code>*#62#</code> and surfaces which legs registered would resolve a meaningful fraction of "my forwarding doesn't work" support tickets in seconds.</li>
-  <li><strong>The Sprint-migrated population is non-trivial</strong> (millions of lines), so even a small percentage hit rate translates to measurable onboarding drop-off if the flow only offers the <code>**004*</code> path.</li>
+  <li><strong>When a test call fails on T-Mobile, the right next step is the per-leg triple,</strong> not retrying <code>**004*</code>. For Pattern B users this gives <em>full</em> coverage — identical end-state to a successful combined registration, just three dials instead of one. For Pattern A users it still gives partial coverage on the legs that are entitled, which is meaningfully better than nothing while a SIM-swap or escalation is in flight.</li>
+  <li><strong>A diagnostic mode</strong> that runs <code>*#61#</code> / <code>*#67#</code> / <code>*#62#</code> and surfaces which legs registered would resolve a meaningful fraction of "my forwarding doesn't work" support tickets in seconds, and would also distinguish Pattern A from Pattern B without any user-facing jargon — the UI just needs to say "your forwarding is set up via three rules instead of one, and it's working."</li>
+  <li><strong>The affected T-Mobile population is broader than just Sprint migrations.</strong> Pattern A skews toward Sprint-migrated and grandfathered lines (millions of lines, but a specific demographic). Pattern B has been observed on a fresh AT&amp;T-to-T-Mobile port — i.e., a brand-new T-Mobile subscriber on a current postpaid plan with no migration history at all. If Pattern B is widespread among ported-in lines (the diagnostic data isn't there yet), it means even fresh activations are at risk and the onboarding flow cannot assume <code>**004*</code> will work.</li>
+  <li><strong>Defaulting to the per-leg path on T-Mobile is a strong heuristic.</strong> Both patterns are fixed by it, the user-visible flow is barely longer, and there is no downside on lines where <code>**004*</code> would have worked anyway. An onboarding flow that detects T-Mobile via <code>CTCarrier</code> (or the IMSI MCC/MNC) and routes to the per-leg triple by default would sidestep both patterns without needing to diagnose which one any given user has.</li>
 </ul>
 
 <footer>
